@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-192.png" />
 <title>Andy's Finances</title>
 <!-- Version 2.3.6 -->
-<meta name="app-version" content="2.3.6" />
+<meta name="app-version" content="2.3.8" />
 <style>
   :root{
     --bg:#f3f5f8; --panel:#ffffff; --text:#132033; --muted:#667085; --line:#dde3eb;
@@ -472,7 +472,7 @@ function signedAmount(item){
   return Number(item.amount||0);
 }
 function daysInMonth(year, monthIndex){ return new Date(year, monthIndex + 1, 0).getDate(); }
-function appliesOn(r,date){
+function nominalAppliesOn(r,date){
   if(!r.startDate || date < r.startDate) return false;
   if(r.endDate && date > r.endDate) return false;
   const d = new Date(date+"T12:00:00"), s = new Date(r.startDate+"T12:00:00");
@@ -491,6 +491,21 @@ function appliesOn(r,date){
   }
   return false;
 }
+
+const workingRuleLabels={exact:"Exact scheduled date",previous:"Previous working day",next:"Next working day",first:"First working day of the month",last:"Last working day of the month"};
+function workingRuleOptions(){return Object.entries(workingRuleLabels).map(([v,l])=>`<option value="${v}">${l}</option>`).join("");}
+function wdDate(y,m,d){return new Date(Date.UTC(y,m,d,12)).toISOString().slice(0,10);}
+function wdAdd(date,n){const d=new Date(date+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
+function wdWeekday(date){return new Date(date+"T12:00:00Z").getUTCDay();}
+function wdNthMonday(y,m,n){const first=wdDate(y,m,1);return wdAdd(first,(8-wdWeekday(first))%7+7*(n-1));}
+function wdLastMonday(y,m){const last=wdDate(y,m+1,0);return wdAdd(last,-((wdWeekday(last)+6)%7));}
+function wdEaster(y){const a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),n=h+l-7*m+114;return wdDate(y,Math.floor(n/31)-1,n%31+1);}
+function wdHolidays(y){const easter=wdEaster(y), set=new Set([wdAdd(easter,-2),wdAdd(easter,1),wdNthMonday(y,4,1),wdLastMonday(y,4),wdLastMonday(y,7)]);for(const date of [wdDate(y,0,1),wdDate(y,11,25),wdDate(y,11,26)]){let x=date;while([0,6].includes(wdWeekday(x))||set.has(x))x=wdAdd(x,1);set.add(x);}return set;}
+function isWorkingDay(date){return ![0,6].includes(wdWeekday(date))&&!wdHolidays(Number(date.slice(0,4))).has(date);}
+function adjustedWorkingDate(date,rule){let x=date;if(rule==="first")x=date.slice(0,8)+"01";if(rule==="last")x=wdDate(Number(date.slice(0,4)),Number(date.slice(5,7)),0);const step=rule==="previous"||rule==="last"?-1:1;while(!isWorkingDay(x))x=wdAdd(x,step);return x;}
+function appliesOn(r,date){const rule=r.workingDayRule||"exact";if(rule==="exact"||r.frequency==="daily")return nominalAppliesOn(r,date);if(date<r.startDate||(r.endDate&&date>r.endDate))return false;if(rule==="first"||rule==="last"){if(r.frequency!=="monthly")return nominalAppliesOn(r,date);return adjustedWorkingDate(date,rule)===date;}if(!isWorkingDay(date))return false;const step=rule==="previous"?1:-1;for(let n=0;n<14;n++){const nominal=wdAdd(date,n*step);if(n&&isWorkingDay(nominal))break;if(nominalAppliesOn(r,nominal))return true;}return false;}
+function validWorkingRule(freq,rule){return rule==="exact"||(freq!=="daily"&&(!["first","last"].includes(rule)||freq==="monthly"));}
+
 // Resolve the original recurring/one-off occurrence, even after multiple moves.
 function movedRoot(occurrenceId){
   let id=occurrenceId;
@@ -1116,7 +1131,7 @@ function renderRecurring(){
     : accountName(r.accountId);
 
   const row=r=>`<tr>
-    <td><strong>${r.name}</strong></td>
+    <td><strong>${r.name}</strong><div class="subtle">${workingRuleLabels[r.workingDayRule||"exact"]||"Exact scheduled date"}</div></td>
     <td>${money(r.amount)}</td>
     <td><div>${fmtDate(r.startDate)}</div><div class="subtle">${r.endDate?"Ends "+fmtDate(r.endDate):"No end date"}</div></td>
     <td>${accountText(r)}</td>
@@ -1205,11 +1220,14 @@ function recurringModal(r,versioned=false){
   <label>Type<select id="mType"><option value="expense">Expense</option><option value="income">Income</option><option value="transfer">Transfer</option></select></label>
   <label>Budget amount<input id="mAmount" type="number" step="0.01" value="${r?.amount??""}"></label>
   <label>Frequency<select id="mFreq"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="fortnightly">Fortnightly</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+  <label>Working day rule<select id="mWorkingRule">${workingRuleOptions()}</select><span class="subtle">Monday–Friday, excluding standard England and Wales bank holidays. First/last working day requires monthly frequency.</span></label>
   <label>${versioned?"Apply the change from":"Start date"}<input id="mStart" type="date" value="${versioned?todayISO():(r?.startDate||todayISO())}"><span class="subtle" id="mStartDisplay">${fmtDate(versioned?todayISO():(r?.startDate||todayISO()))}</span></label>
   <label>End date <span class="subtle">(optional)</span><input id="mEnd" type="date" value="${r?.endDate||""}"><span class="subtle" id="mEndDisplay">${r?.endDate?fmtDate(r.endDate):"Continues indefinitely"}</span></label>
   <div class="subtle">Use an end date for fixed-term items such as a 12-month loan. The final payment can occur on the end date; nothing is forecast after it.</div>
   <div id="acctFields"></div></div>`,()=>{
     const obj={id:uid(),name:q("mName").value,type:q("mType").value,amount:Number(q("mAmount").value),frequency:q("mFreq").value,startDate:q("mStart").value};
+    obj.workingDayRule=q("mWorkingRule").value;
+    if(!validWorkingRule(obj.frequency,obj.workingDayRule)){alert("Choose exact date for daily items, or monthly frequency for first/last working day.");return false;}
     const endDate=q("mEnd").value;
     if(endDate && endDate < obj.startDate){
       alert("The end date cannot be before the start date.");
@@ -1227,6 +1245,7 @@ function recurringModal(r,versioned=false){
       r.type=obj.type;
       r.amount=obj.amount;
       r.frequency=obj.frequency;
+      r.workingDayRule=obj.workingDayRule;
       r.startDate=obj.startDate;
       if(obj.endDate)r.endDate=obj.endDate; else delete r.endDate;
       delete r.accountId;
@@ -1245,7 +1264,7 @@ function recurringModal(r,versioned=false){
     }
     return true;
   });
-  q("mType").value=r?.type||"expense";q("mFreq").value=r?.frequency||"monthly";
+  q("mType").value=r?.type||"expense";q("mFreq").value=r?.frequency||"monthly";q("mWorkingRule").value=r?.workingDayRule||"exact";
   if(q("mStart")){
     q("mStart").addEventListener("change",()=>{ if(q("mStartDisplay")) q("mStartDisplay").textContent=fmtDate(q("mStart").value); });
   }
